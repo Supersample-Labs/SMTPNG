@@ -18,7 +18,7 @@ internal static class DirectDelivery
         return records.Length == 0 ? new[] { domain } : records.OrderBy(x => x.Preference).ThenBy(_ => Random.Shared.Next()).Select(x => x.Exchange.Value.TrimEnd('.')).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
-    public static async Task SendAsync(AppSettings settings, string sender, IReadOnlyList<string> recipients, string raw, CancellationToken token)
+    public static async Task SendAsync(AppSettings settings, string sender, IReadOnlyList<string> recipients, string raw, CancellationToken token, SmtpSession? worker = null)
     {
         // Resolve every destination before sending anything, avoiding partial delivery on DNS failure.
         var destinations = new List<(string[] Hosts, string[] Recipients)>();
@@ -31,7 +31,10 @@ internal static class DirectDelivery
             {
                 try
                 {
-                    await SmtpForwarder.SendToHostAsync(settings, host, 25, sender, destination.Recipients, raw, token, direct: true);
+                    if (worker == null)
+                        await SmtpForwarder.SendToHostAsync(settings, host, 25, sender, destination.Recipients, raw, token, direct: true);
+                    else
+                        await worker.SendAsync(settings, host, 25, sender, destination.Recipients, raw, token, direct: true);
                     failure = null;
                     break;
                 }

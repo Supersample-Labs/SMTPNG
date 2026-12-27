@@ -41,10 +41,17 @@ public sealed class SmtpServer
 
     private void WriteLog(string text)
     {
-        Log?.Invoke(text);
+        text = DailyLogs.SingleLine(text);
         try { logs.Activity(text); }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            var warning = $"LOG ALERT: Activity log write failed: {ex.Message}";
+            try { logs.Error($"{warning} | {text}"); }
+            catch (Exception fallback) when (fallback is IOException or UnauthorizedAccessException)
+            { System.Diagnostics.Trace.TraceError($"{warning} | {fallback.Message}"); }
+            Log?.Invoke(warning);
+        }
+        Log?.Invoke(text);
     }
 
     public void Start(IPAddress address, int port)
@@ -250,7 +257,7 @@ public sealed class SmtpServer
                                     var mail = new CapturedMail(now, sender, string.Join("; ", recipients), Subject(raw), remote, raw.Length <= 65536 ? raw : raw[..65536] + "\r\n[Preview truncated]", file, delivery);
                                     try { logs.Message(mail); }
                                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { WriteLog($"Metadata log failed: {ex.Message}"); }
-                                    WriteLog($"{delivery}: From=<{sender}> To={mail.To} Subject={mail.Subject}");
+                                    WriteLog($"{delivery}: Client={remote} TLS={(secure ? "yes" : "plaintext")} Bytes={raw.Length} From=<{sender}> To={mail.To} Subject={mail.Subject}");
                                     Received?.Invoke(mail);
                                     await Reply(delivery == "Queue failed" ? "451 Unable to queue message; retry later" : "250 Message " + delivery.ToLowerInvariant());
                                 }
@@ -294,7 +301,7 @@ public sealed class SmtpServer
         try { value = new UTF8Encoding(false, true).GetString(Encoding.Latin1.GetBytes(value)); }
         catch (DecoderFallbackException) { }
         value = Regex.Replace(value, @"(\?=)[ \t]+(?==\?)", "$1");
-        return Regex.Replace(value, @"=\?([^?]+)\?([bq])\?([^?]*)\?=", m =>
+        value = Regex.Replace(value, @"=\?([^?]+)\?([bq])\?([^?]*)\?=", m =>
         {
             try
             {
@@ -305,6 +312,8 @@ public sealed class SmtpServer
             }
             catch { return m.Value; }
         }, RegexOptions.IgnoreCase);
+        value = DailyLogs.SingleLine(value);
+        return value.Length == 0 ? "(no subject)" : value;
     }
 
     private static byte[] DecodeQuoted(string value)

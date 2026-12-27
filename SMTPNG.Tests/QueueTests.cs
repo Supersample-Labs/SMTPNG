@@ -90,8 +90,11 @@ internal static class QueueTests
                 await Task.WhenAll(Enumerable.Range(0, 25).Select(i => Task.Run(() => store.Enqueue("sender@example.com", new[] { $"user{i}@example.net" }, raw, settings))));
                 check(store.Overview().Pending == 25, "Concurrent producers preserve every accepted message");
             }
+            check(SmtpServer.Subject("Subject: =?UTF-8?Q?Status=0D=0Aforged?=\r\n\r\n") == "Status forged", "Encoded subject cannot forge a log entry");
+            check(SmtpServer.Subject("Subject:   \r\n\r\nSubject: body") == "(no subject)", "Empty subject has a readable fallback");
+            var events = new System.Collections.Concurrent.ConcurrentQueue<string>();
             int active = 0, peak = 0, delivered = 0;
-            using (var queue = new DeliveryQueue(Dir("workers"), settings with { DeliveryWorkers = 4, ConnectionsPerDestination = 2 }, _ => { }, async (job, session, token) => {
+            using (var queue = new DeliveryQueue(Dir("workers"), settings with { DeliveryWorkers = 4, ConnectionsPerDestination = 2 }, events.Enqueue, async (job, session, token) => {
                 var count = Interlocked.Increment(ref active); int old;
                 do { old = peak; if (old >= count) break; } while (Interlocked.CompareExchange(ref peak, count, old) != old);
                 try { await Task.Delay(100, token); Interlocked.Increment(ref delivered); }
@@ -101,6 +104,17 @@ internal static class QueueTests
                 for (int i = 0; i < 8; i++) queue.Enqueue("sender@example.com", new[] { $"user{i}@example.net" }, raw, settings);
                 queue.Start(); await Until(() => queue.Store.Overview().Delivered == 8);
                 check(peak <= 2 && peak > 0 && delivered == 8, "Workers deliver every queued recipient within destination limit");
+            }
+            check(events.Count == 8 && events.All(e => e.Contains("Subject=queue test") && e.Contains("Delivered Attempt=1") && e.Contains("From=<sender@example.com>") && !e.Contains("Durable body")), "Every delivery logs subject, sender and attempt without the body");
+            events.Clear();
+            using (var queue = new DeliveryQueue(Dir("log-outcomes"), settings, events.Enqueue,
+                (job, _, _) => throw new SmtpDeliveryException("mailbox unavailable", job.Recipient.StartsWith("bad"))))
+            {
+                queue.Enqueue("", new[] { "bad@example.net", "later@example.net" }, raw, settings);
+                queue.Start();
+                await Until(() => events.Count >= 2);
+                check(events.Any(e => e.Contains("Retrying") && e.Contains("NextUTC=") && e.Contains("Subject=queue test")) &&
+                    events.Any(e => e.Contains("Failed") && e.Contains("Error=mailbox unavailable") && !e.Contains("NextUTC=")), "Retry and failure logs match queue outcomes");
             }
             await TestSmtpAcceptance(root, settings, raw, check);
             await TestSessionReuse(settings, raw, check);
@@ -169,6 +183,19 @@ internal static class QueueTests
                 await writer.WriteAsync(raw); return await Command(".");
             }
             var accepted = await Send();
+            var activity = DailyLogs.Tail(DailyLogs.Files(path, "activity").First());
+            check(activity.Contains("Subject=queue test") && activity.Contains("TLS=plaintext") && !activity.Contains("Durable body"), "Receipt logs subject and actual inbound encryption without the body");
+            var warnings = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            server.Log += warnings.Enqueue;
+            using (var locked = File.Open(DailyLogs.Files(path, "activity").First(), FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                await Command("MAIL FROM:<sender@example.com>");
+                await Command("RCPT TO:<user@example.net>");
+                await Command("DATA");
+                await writer.WriteAsync(raw);
+                check((await Command(".")).StartsWith("451"), "Logging failures preserve the queue response");
+            }
+            check(warnings.Any(e => e.StartsWith("LOG ALERT:")) && DailyLogs.Tail(DailyLogs.Files(path, "service-error").First()).Contains("Subject=queue test"), "Locked activity log raises warning and preserves event in fallback file");
             using (var disk = new QueueStore(server.QueueDirectory, owner: false)) check(accepted.StartsWith("250") && disk.Overview().Pending == 1 && disk.ReadBody(disk.Overview().Rows[0].RecipientId) == raw, "SMTP 250 is issued only after durable message is readable on disk");
             check((await Send()).StartsWith("451") && server.Queue.Overview().Pending == 1, "SMTP full queue returns 451 while preserving accepted mail");
             await Command("QUIT");
@@ -217,6 +244,7 @@ internal static class QueueTests
             await using var session = new SmtpSession();
             var route = settings with { StartTls = false };
             for (int i = 0; i < 2; i++) await session.SendAsync(route, "127.0.0.1", port, "sender@example.com", new[] { "recipient@example.net" }, raw, CancellationToken.None);
+            check(session.Transport == $"Host=127.0.0.1:{port} TLS=plaintext", "Reused connection reports actual transport");
             await server.WaitAsync(TimeSpan.FromSeconds(10)); check(true, "Upstream connection reused for multiple messages and RCPT 251 accepted");
         }
         finally { listener.Stop(); }

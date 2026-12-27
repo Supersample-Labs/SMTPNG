@@ -4,9 +4,9 @@ SMTPNG accepts SMTP email and logs subjects, envelope senders and recipients. Ca
 
 ## Installation and opening the GUI
 
-Extract the whole ZIP and run `SMTPNG.exe`. The self-contained Windows x64 release includes the .NET runtime; no separate runtime installation is needed. Framework-dependent builds require the .NET 10 Windows Desktop Runtime. SMTPNG 1.6 targets `net10.0-windows`; building from source requires the .NET 10 SDK or newer.
+Extract the whole ZIP and run `SMTPNG.exe`. The self-contained Windows x64 release includes the .NET runtime; no separate runtime installation is needed. Framework-dependent builds require the .NET 10 Windows Desktop Runtime. SMTPNG 1.7 targets `net10.0-windows`; building from source requires the .NET 10 SDK or newer.
 
-To install: stop the GUI listener, configure settings, open **Forwarding and Windows service**, and click **Install / update service**. Approve Windows administrator elevation. Files are copied from the folder containing the executable you launched into:
+To install: stop the GUI listener, configure settings, open **Windows service**, and click **Install / update service**. Approve Windows administrator elevation. Files are copied from the folder containing the executable you launched into:
 
 ```text
 C:\Program Files\SMTPNG
@@ -61,11 +61,15 @@ Logs retain **30 calendar days: today and the previous 29 days**. New entries au
 
 Old `activity.log`, `messages.jsonl` and `service-error.log` files are moved into dated `.legacy-...` archives on upgrade/startup and then follow the same retention rule. Their archive date is the old file's last-write date; mixed historical entries inside a legacy file are not split by entry date. Other files are not removed. The old root-level service-error.log is imported into the service log folder at service startup.
 
-**Open logs** opens the currently selected GUI/service log folder. Local Windows users can read service logs for GUI monitoring. The GUI shows up to 1,000 metadata entries across the retained daily files and refreshes service monitoring every two seconds. Each day's metadata tail is limited to 4 MB. The Server activity tab shows the newest available activity log tail.
+**Open logs** opens the currently selected GUI/service log folder. Local Windows users can read service logs for GUI monitoring. The GUI shows up to 1,000 metadata entries across the retained daily files and refreshes service monitoring every two seconds. Each day's metadata tail is limited to 4 MB. **Activity log** filters recent events by subject, address, queue ID or other text. Select a row in **Messages** and click **Find in activity** to filter by queue ID, or by subject for unqueued mail. For older events use **Open logs**. Subjects and addresses may be sensitive even when message files are disabled.
+
+Receipt events include the client, transport encryption, size and subject. Each completed queue attempt records its outcome, queue ID, sender, recipient, attempt number, route and subject. When available, the event includes the last SMTP host and TLS version or plaintext status. DNS failures may occur before a connection exists. Retrying events include the next scheduled UTC time. Delivered means the next server accepted the message.
+
+If the activity file cannot be written, SMTPNG tries to preserve the event in the daily service-error log. The GUI listener also reports a warning. If the entire log directory is unwritable, events can be lost. Check disk space and permissions before restarting.
 
 ### Optional saved email files
 
-Saving complete emails is **off by default**, including when upgrading settings without a `SaveEml` property. Open **Forwarding and Windows service** and click **Enable .eml saving**. The button changes to **.eml saving enabled**. Save GUI settings or apply settings to the stopped service, then start it. Click the button again to disable saving.
+Saving complete emails is **off by default**, including when upgrading settings without a `SaveEml` property. Open **Storage and limits** and click **Enable .eml saving**. The button changes to **.eml saving enabled**. Save GUI settings or apply settings to the stopped service, then start it. Click the button again to disable saving.
 
 When enabled, new `.eml` files are stored in an **Emails subfolder beside the running application**:
 
@@ -113,7 +117,7 @@ Official references: [win-acme certificate store](https://www.win-acme.com/refer
 
 ## Optional upstream forwarding and relay access
 
-In **Forwarding and Windows service**, click **Enable forwarding**, enter the upstream host/port, and configure **Require STARTTLS** and credentials. Upstream authentication uses AUTH LOGIN and requires STARTTLS. Certificate hostname/trust validation is enforced. Implicit TLS port 465 is not supported.
+In **Delivery**, click **Upstream SMTP**, enter the upstream host/port, and configure **Require STARTTLS** and credentials. Upstream authentication uses AUTH LOGIN and requires STARTTLS. Certificate hostname/trust validation is enforced. Implicit TLS port 465 is not supported.
 
 In **Relay access**, enter one sending-system IP or CIDR per line. Mix IPv4/IPv6 addresses and subnets, e.g. `192.168.1.50`, `10.20.0.0/16`, `2001:db8::/32`. The preview shows effective networks and invalid rules. Host bits are normalized: `192.168.1.25/24` allows `192.168.1.0/24`. Semicolons/commas are accepted too. Defaults permit only `127.0.0.1` and `::1`. Other clients receive SMTP 550 in forwarding mode. Capture-only does not use the relay allowlist; the incoming TLS requirement applies to both modes.
 
@@ -121,7 +125,7 @@ Relay mode stores mail in a durable delivery queue before replying SMTP 250. The
 
 ## Direct delivery and DKIM
 
-In **Forwarding and Windows service**, select **Deliver directly to recipient MX** instead of upstream forwarding, and enter your public SMTP hostname in **Public EHLO hostname**. Relay access rules apply in either mode. Capture-only remains the default. Direct mode ignores upstream host, port and credentials.
+In **Delivery**, select **Direct to MX** instead of upstream forwarding, and enter your public SMTP hostname in **Public EHLO hostname**. Relay access rules apply in either mode. Capture-only remains the default. Direct mode ignores upstream host, port and credentials.
 
 SMTPNG resolves each recipient domain's MX records using the system DNS resolvers, tries lower-preference values first and falls back to the recipient domain's address when there are no MX records. A null MX rejects delivery. Delivery uses outbound TCP port 25, with STARTTLS when advertised and normal certificate validation. Failed TLS is never retried in plaintext on that host. Direct mode does not implement MTA-STS or DANE.
 
@@ -160,7 +164,7 @@ Queue locations:
 
 Queue bodies are independent of optional saved `.eml` files and are stored even when .eml saving is off. They contain the outgoing, potentially DKIM-signed message. Settings snapshots contain encrypted credentials/keys and are kept private; the service queue is restricted to Administrators and SYSTEM. The GUI and service queues are independent. Upgrading or reinstalling does not remove either queue. Changing relay mode/host/key affects newly queued mail; already accepted jobs keep their original route and signed content. Keep queues on a reliable local disk; WAL databases are not suitable for network shares. Back up after stopping the listener/service, including any remaining `queue.db-wal` and `queue.db-shm` files with the database. Do not copy a live `queue.db` alone.
 
-Default settings in **Forwarding and Windows service**:
+Default settings in **Storage and limits**:
 
 | Setting | Default |
 | --- | --- |
@@ -178,7 +182,7 @@ The byte limit measures stored message bodies, not database indexes, WAL, metada
 
 Temporary failures (SMTP 4xx, network/TLS/authentication problems) retry with exponential backoff, capped at one day, until the retry lifetime expires. SMTP 5xx during message delivery, null MX and nonexistent recipient domains become permanent failures. Authentication/configuration failures are retried so operators can restore the original destination; jobs retain their saved credentials. Each worker reuses a healthy upstream SMTP connection for up to 100 transactions or a 30-second idle interval. Direct MX connections are closed after each attempt. Each recipient is delivered in a separate transaction so successes can be committed independently. Workers bound memory; incoming/outgoing SMTP lines are limited to 64 KiB, recipient lists to 1,000, message data to 25 MiB, and GUI body previews to 64 KiB with an aggregate capture preview budget of about 4 Mi characters.
 
-**Delivery queue** shows pending/retrying, sending, failed and delivered recipients, attempt counts, next retry time in UTC and last errors. The list shows up to 500 recipients, prioritizing failures. **Inspect message** previews the stored content; **Export queued .eml** exports the complete stored message while its body is retained. **Retry selected recipient** resets only that failed/retrying recipient, not successful recipients. **Pause delivery** prevents new attempts while allowing in-flight transactions to finish; SMTP admission continues subject to capacity. Pause persists through restarts. **Resume delivery** re-enables workers. Select **View service captures** to manage the service queue; queue operations use the app's administrator-elevation flow. Service queue refresh is manual; the active GUI queue refreshes automatically.
+**Delivery queue** shows pending/retrying, sending, failed and delivered recipients, attempt counts, next retry time in UTC and last errors. The list shows up to 500 recipients, prioritizing failures. **Inspect** previews the stored content; **Export .eml** exports the complete stored message while its body is retained. **Retry selected** resets only that failed/retrying recipient, not successful recipients. **Pause** prevents new attempts while allowing in-flight transactions to finish; SMTP admission continues subject to capacity. Pause persists through restarts. **Resume** re-enables workers. Select **View service captures** to manage the service queue; queue operations use the app's administrator-elevation flow. Service queue refresh is manual; the active GUI queue refreshes automatically.
 
 When all recipients succeed, the body and saved routing secrets are released. Delivered metadata remains for 30 days. Failed messages are retained indefinitely for inspection and manual retry, so they continue to count against capacity. Logs and queue failures are not silently deleted. Activity logs, a red queue status and tray warnings identify failed/stalled queues and low disk space; service alerts are visible in the GUI when viewing service captures. These are local alerts, not external email/SMS monitoring. If queue state persistence fails, delivery workers stop taking new jobs and new mail receives 451; resolve the storage fault and restart to recover interrupted recipients. A crash/interruption does not delete accepted mail.
 

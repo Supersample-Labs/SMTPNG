@@ -28,6 +28,8 @@ internal static class SmtpForwarder
 // Each delivery worker owns its upstream session; sessions are never shared concurrently.
 internal sealed class SmtpSession : IAsyncDisposable
 {
+    internal string Transport { get; private set; } = "";
+    internal void ResetTransport() => Transport = "";
     private TcpClient? client;
     private Stream? stream;
     private SmtpLineReader? reader;
@@ -74,6 +76,7 @@ internal sealed class SmtpSession : IAsyncDisposable
             if (client == null || direct || connectedSettings != settings || connectedHost != host || connectedPort != port || transactions >= 100 || DateTime.UtcNow - lastUsed > TimeSpan.FromSeconds(30))
             {
                 await DisposeAsync();
+                Transport = $"Host={host}:{port} TLS=not-established";
                 client = new TcpClient(); await client.ConnectAsync(host, port, token);
                 var endpoint = (IPEndPoint)client.Client.RemoteEndPoint!;
                 var local = (IPEndPoint)client.Client.LocalEndPoint!;
@@ -89,6 +92,7 @@ internal sealed class SmtpSession : IAsyncDisposable
                     reader!.Dispose(); writer!.Dispose();
                     var tls = new SslStream(stream, false); stream = tls;
                     await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = host }, token);
+                    Transport = $"Host={host}:{port} TLS={tls.SslProtocol}";
                     CreateReaders(); await Command(ehlo, 250, token);
                 }
                 if (!direct && settings.Username.Length > 0)
@@ -99,6 +103,7 @@ internal sealed class SmtpSession : IAsyncDisposable
                 }
                 connectedSettings = settings; connectedHost = host; connectedPort = port; transactions = 0;
             }
+            Transport = $"Host={host}:{port} TLS={(stream is SslStream secure ? secure.SslProtocol.ToString() : "plaintext")}";
             await Command($"MAIL FROM:<{sender}>", 250, token, permanentAllowed: true);
             foreach (var recipient in recipients) await Command($"RCPT TO:<{recipient}>", 250, token, permanentAllowed: true, recipient: true);
             await Command("DATA", 354, token, permanentAllowed: true);

@@ -34,12 +34,13 @@ internal sealed class DeliveryQueue : IDisposable
                     if (!store.Paused && store.CreateFailureNotice()) continue;
                     await Task.Delay(1000, stop.Token); continue;
                 }
+                session.ResetTransport();
                 string? error = null; bool permanent = false;
                 try
                 {
                     if (DateTime.UtcNow >= job.CreatedUtc.AddDays(job.Settings.RetryDays)) throw new SmtpDeliveryException("Delivery retry lifetime expired.", true);
                     if (deliver != null) await deliver(job, session, stop.Token);
-                    else if (job.Settings.DirectDelivery) await DirectDelivery.SendAsync(job.Settings, job.Sender, new[] { job.Recipient }, job.Raw, stop.Token);
+                    else if (job.Settings.DirectDelivery) await DirectDelivery.SendAsync(job.Settings, job.Sender, new[] { job.Recipient }, job.Raw, stop.Token, session);
                     else await session.SendAsync(job.Settings, job.Settings.UpstreamHost, job.Settings.UpstreamPort, job.Sender, new[] { job.Recipient }, job.Raw, stop.Token);
                 }
                 catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -47,8 +48,11 @@ internal sealed class DeliveryQueue : IDisposable
                     error = stop.IsCancellationRequested ? "Delivery interrupted by shutdown; retrying." : ex.Message;
                     permanent = ex is SmtpDeliveryException { Permanent: true };
                 }
-                store.Complete(job, error, permanent);
-                Log($"Queue {job.MessageId} recipient {job.Recipient}: {(error == null ? "Delivered" : permanent ? "Failed: " + error : "Retry scheduled: " + error)}");
+                var result = store.Complete(job, error, permanent);
+                var retry = result.State == "Retrying" ? $" NextUTC={result.NextUtc:O}" : "";
+                var failure = error == null ? "" : $" Error={DailyLogs.SingleLine(error)}";
+                Log($"Queue {job.MessageId} {result.State} Attempt={job.Attempts} From=<{job.Sender}> To={job.Recipient} " +
+                    $"Route={(job.Settings.DirectDelivery ? "MX" : "upstream")} {session.Transport}{retry}{failure} Subject={DailyLogs.SingleLine(job.Subject)}");
             }
             catch (QueueCapacityException ex)
             {

@@ -7,7 +7,7 @@ using System.Security.Cryptography.X509Certificates;
 
 namespace DummySmtp;
 
-public sealed class MainForm : Form
+public sealed partial class MainForm : Form
 {
     private readonly NumericUpDown workerCount = QueueNumber(1, 32, 4);
     private readonly NumericUpDown perDestination = QueueNumber(1, 16, 2);
@@ -36,8 +36,9 @@ public sealed class MainForm : Form
     private readonly DataGridView grid = new() { Dock = DockStyle.Fill, ReadOnly = true, AutoGenerateColumns = false, AllowUserToAddRows = false, AllowUserToDeleteRows = false, SelectionMode = DataGridViewSelectionMode.FullRowSelect, MultiSelect = false, AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill, RowHeadersVisible = false };
     private readonly TextBox detail = new() { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both, WordWrap = false, Font = new Font("Consolas", 10) };
     private readonly TextBox activity = new() { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical };
-    private readonly CheckBox forwarding = new() { Text = "Enable forwarding", Appearance = Appearance.Button, AutoSize = true };
-    private readonly CheckBox direct = new() { Text = "Deliver directly to recipient MX", AutoSize = true };
+    private readonly RadioButton capture = new() { Text = "Capture only", Checked = true, AutoSize = true };
+    private readonly RadioButton forwarding = new() { Text = "Upstream SMTP", AutoSize = true };
+    private readonly RadioButton direct = new() { Text = "Direct to MX", AutoSize = true };
     private readonly TextBox helo = new() { Width = 270 };
     private readonly CheckBox dkim = new() { Text = "Enable DKIM signing", AutoSize = true };
     private readonly TextBox dkimDomain = new() { Width = 270 };
@@ -69,8 +70,11 @@ public sealed class MainForm : Form
 
     public MainForm()
     {
+        SuspendLayout();
+        Font = new Font("Segoe UI", 9);
+        ForeColor = Ink;
         Text = "SMTPNG — SMTP capture and relay";
-        Size = new Size(1150, 780); MinimumSize = new Size(800, 550);
+        Size = new Size(1240, 820); MinimumSize = new Size(900, 600);
         StartPosition = FormStartPosition.CenterScreen;
         var toolbar = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(8), WrapContents = true };
         var export = new Button { Text = "Export CSV", AutoSize = true };
@@ -78,24 +82,43 @@ public sealed class MainForm : Form
         var emails = new Button { Text = "Open saved emails", AutoSize = true };
         var clear = new Button { Text = "Clear view", AutoSize = true };
         var help = new Button { Text = "README", AutoSize = true };
-        toolbar.Controls.AddRange(new Control[] { new Label { Text = "Bind IP", AutoSize = true, Padding = new Padding(0, 6, 0, 0) }, bind, new Label { Text = "Port", AutoSize = true, Padding = new Padding(0, 6, 0, 0) }, port, start, stop, export, folder, emails, clear, help, status });
+        toolbar.Controls.AddRange(new Control[] { new Label { Text = "Bind IP", AutoSize = true, Padding = new Padding(0, 6, 0, 0) }, bind, new Label { Text = "Port", AutoSize = true, Padding = new Padding(0, 6, 0, 0) }, port, start, stop, status, viewService });
         foreach (var button in toolbar.Controls.OfType<Button>())
         { button.AutoSize = true; button.AutoSizeMode = AutoSizeMode.GrowAndShrink; button.MinimumSize = new Size(72, 32); button.Padding = new Padding(6, 3, 6, 3); }
-        var tabs = new TabControl { Dock = DockStyle.Fill };
-        var rawTab = new TabPage("Selected message / raw source"); rawTab.Controls.Add(detail);
-        var activityTab = new TabPage("Server activity"); activityTab.Controls.Add(activity);
-        var settingsTab = new TabPage("Forwarding and Windows service");
-        var settingsPanel = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, Padding = new Padding(10) };
+        var inbox = new Panel();
+        var activityPage = new Panel();
+        var settingsTab = new Panel();
+        var limits = SettingsPage();
+        var signing = SettingsPage();
+        var service = SettingsPage();
+        var settingsPanel = SettingsPage();
         settingsTab.Controls.Add(settingsPanel);
+        var group = settingsPanel;
         void Row(string label, params Control[] controls)
         {
             var row = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 0, 0, 6) };
-            row.Controls.Add(new Label { Text = label, AutoSize = true, MinimumSize = new Size(200, 0), Padding = new Padding(0, 5, 0, 0) });
-            row.Controls.AddRange(controls); settingsPanel.Controls.Add(row);
+            row.Controls.Add(new Label { Text = label, AutoSize = true, MinimumSize = new Size(300, 0), Padding = new Padding(0, 5, 0, 0) });
+            row.Controls.AddRange(controls); group.Controls.Add(row);
         }
         var save = new Button { Text = "Save GUI settings", AutoSize = true };
-        Row("Mode", forwarding, direct, save);
+        Row("Mode", capture, forwarding, direct);
         Row("Public EHLO hostname", helo);
+        Row("Upstream SMTP", host, upstreamPort, tls);
+        Row("Upstream username", username);
+        Row("Upstream password", password);
+        var modeHint = new Label { AutoSize = true, MaximumSize = new Size(720, 0), Padding = new Padding(4, 12, 4, 12) };
+        group.Controls.Add(modeHint);
+        void UpdateMode()
+        {
+            host.Enabled = upstreamPort.Enabled = tls.Enabled = username.Enabled = password.Enabled = forwarding.Checked;
+            modeHint.Text = forwarding.Checked ? "Forward through your SMTP server. Require STARTTLS to prevent unencrypted delivery."
+                : direct.Checked ? "Send to recipient MX servers on port 25. Delivery may be unencrypted if STARTTLS is unavailable."
+                : "Capture only. Messages stay on this computer. Choose a delivery option above to relay mail.";
+        }
+        forwarding.CheckedChanged += (_, _) => UpdateMode();
+        direct.CheckedChanged += (_, _) => UpdateMode();
+        UpdateMode();
+        group = signing;
         Row("DKIM", dkim);
         Row("DKIM domain / selector", dkimDomain, dkimSelector);
         var generateDkim = new Button { Text = "Generate DKIM key", AutoSize = true };
@@ -115,9 +138,8 @@ public sealed class MainForm : Form
         };
         dkimDomain.TextChanged += (_, _) => RefreshDkimDns();
         dkimSelector.TextChanged += (_, _) => RefreshDkimDns();
-        direct.CheckedChanged += (_, _) => { if (direct.Checked) forwarding.Checked = false; };
-        forwarding.CheckedChanged += (_, _) => { if (forwarding.Checked) direct.Checked = false; };
-        settingsPanel.Controls.Add(new Label { AutoSize = true, MaximumSize = new Size(850, 0), Text = "Publish the DKIM TXT record before enabling signing. Save/apply settings to retain the generated key. Direct delivery uses outbound TCP 25 and recipient MX records; no upstream credentials are used." });
+        group.Controls.Add(new Label { AutoSize = true, MaximumSize = new Size(850, 0), Text = "Publish the DKIM TXT record before enabling signing. Save/apply settings to retain the generated key. Direct delivery uses outbound TCP 25 and recipient MX records; no upstream credentials are used." });
+        group = limits;
         Row("Delivery workers / per destination", workerCount, perDestination);
         Row("Incoming connection limit", incomingCount);
         Row("Queue message / size (MiB) limits", queueCount, queueMegabytes);
@@ -128,28 +150,24 @@ public sealed class MainForm : Form
         Row("GUI emails folder", new TextBox { ReadOnly = true, Width = 520, Text = AppSettings.EmailDirectory });
         Row("Service emails folder", new TextBox { ReadOnly = true, Width = 520, Text = Path.Combine(AppSettings.InstallDirectory, "Emails") });
         saveEml.CheckedChanged += (_, _) => saveEml.Text = saveEml.Checked ? ".eml saving enabled" : "Enable .eml saving";
-        Row("Upstream SMTP", host, upstreamPort, tls);
-        Row("Upstream username", username);
-        Row("Upstream password", password);
-        settingsPanel.Controls.Add(new Label { Text = "Manage allowed IP addresses and CIDR subnets on the Relay access tab. Choose upstream forwarding or direct delivery.", AutoSize = true });
+        group = service;
         var install = new Button { Text = "Install / update service", AutoSize = true };
         var apply = new Button { Text = "Apply settings to service", AutoSize = true };
         var load = new Button { Text = "Load service settings", AutoSize = true };
-        Row("Windows service", install, apply, load);
+        Row("Windows service", install, load);
         var startService = new Button { Text = "Start service", AutoSize = true };
         var stopService = new Button { Text = "Stop service", AutoSize = true };
         var remove = new Button { Text = "Uninstall service", AutoSize = true };
-        Row("Service controls", startService, stopService, remove, serviceStatus);
-        Row("Logging", viewService);
+        Row("Service controls", startService, stopService, remove);
         Row("GUI logs folder", new TextBox { ReadOnly = true, Width = 520, Text = AppSettings.LogDirectory });
         Row("Service logs folder", new TextBox { ReadOnly = true, Width = 520, Text = AppSettings.ServiceLogDirectory });
         Row("GUI settings file", new TextBox { ReadOnly = true, Width = 520, Text = AppSettings.UserConfig });
         Row("Service settings file", new TextBox { ReadOnly = true, Width = 520, Text = AppSettings.ServiceConfig });
-        settingsPanel.Controls.Add(new Label { AutoSize = true, Text = "Service controls request Windows administrator approval. Stop the listener/service before switching or applying settings.\r\nInstalled service starts automatically with Windows. Closing this window leaves the service running." });
-        var accessTab = new TabPage("Relay access");
+        group.Controls.Add(new Label { AutoSize = true, Text = "Service controls request Windows administrator approval. Stop the listener/service before switching or applying settings.\r\nInstalled service starts automatically with Windows. Closing this window leaves the service running." });
+        var accessTab = new Panel();
         var accessLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Padding = new Padding(12) };
         accessLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize)); accessLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100)); accessLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        accessLayout.Controls.Add(new Label { AutoSize = true, Dock = DockStyle.Fill, Text = "Allowed relay clients — enter one IP address or CIDR subnet per line.\r\nExamples: 192.168.1.50   •   10.20.0.0/16   •   2001:db8::/32\r\nRules apply to upstream and direct relay. Stop the listener before editing; save/apply in Forwarding and Windows service.", Padding = new Padding(0, 0, 0, 10) }, 0, 0);
+        accessLayout.Controls.Add(new Label { AutoSize = true, Dock = DockStyle.Fill, Text = "Allowed relay clients — enter one IP address or CIDR subnet per line.\r\nExamples: 192.168.1.50   •   10.20.0.0/16   •   2001:db8::/32\r\nRules apply to upstream and direct relay. Stop the listener before editing; save/apply in Delivery or Windows service.", Padding = new Padding(0, 0, 0, 10) }, 0, 0);
         var accessSplit = new SplitContainer { Dock = DockStyle.Fill, Size = new Size(900, 350), SplitterDistance = 350 };
         accessSplit.Panel1.Controls.Add(allowed);
         var preview = new DataGridView { Dock = DockStyle.Fill, ReadOnly = true, AllowUserToAddRows = false, AllowUserToDeleteRows = false, RowHeadersVisible = false, AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill, BackgroundColor = SystemColors.Window };
@@ -169,7 +187,7 @@ public sealed class MainForm : Form
             validation.ForeColor = errors > 0 ? Color.Firebrick : SystemColors.ControlText;
         }
         allowed.TextChanged += (_, _) => PreviewRules(); PreviewRules();
-        var tlsTab = new TabPage("Incoming TLS");
+        var tlsTab = new Panel();
         var tlsPanel = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, Padding = new Padding(16) };
         tlsTab.Controls.Add(tlsPanel);
         certStore.Items.AddRange(new object[] { "My", "WebHosting" }); certStore.SelectedIndex = 0;
@@ -182,7 +200,7 @@ public sealed class MainForm : Form
         certButtons.Controls.AddRange(new Control[] { refreshCerts, checkCert }); tlsPanel.Controls.Add(certButtons);
         var certResult = new TextBox { Width = 760, Height = 110, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical };
         tlsPanel.Controls.Add(certResult);
-        tlsPanel.Controls.Add(new Label { AutoSize = true, MaximumSize = new Size(850, 0), Text = "SMTPNG selects the newest valid matching certificate with an accessible private key for every STARTTLS handshake. Renewed certificates are used without restarting the listener.\r\nThe sending system must connect using a DNS name on the certificate. The service account needs permission to read its private key.\r\nSave GUI settings or Apply settings to service in the Forwarding and Windows service tab. See README for win-acme renewal setup.", Padding = new Padding(0, 8, 0, 0) });
+        tlsPanel.Controls.Add(new Label { AutoSize = true, MaximumSize = new Size(850, 0), Text = "SMTPNG selects the newest valid matching certificate with an accessible private key for every STARTTLS handshake. Renewed certificates are used without restarting the listener.\r\nThe sending system must connect using a DNS name on the certificate. The service account needs permission to read its private key.\r\nSave GUI settings or Apply settings to service under Delivery or Windows service. See README for win-acme renewal setup.", Padding = new Padding(0, 8, 0, 0) });
         refreshCerts.Click += (_, _) =>
         {
             try
@@ -208,7 +226,7 @@ public sealed class MainForm : Form
             }
             catch (Exception ex) { certResult.Text = ex.Message; }
         };
-        var dmarcTab = new TabPage("DMARC setup");
+        var dmarcTab = new Panel();
         var dmarcPanel = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, Padding = new Padding(12) };
         dmarcTab.Controls.Add(dmarcPanel);
         void DmarcRow(string label, params Control[] controls)
@@ -234,11 +252,9 @@ public sealed class MainForm : Form
         }
         foreach (var control in new Control[] { dmarcDomain, dmarcPolicy, dmarcReport, dmarcDkimAlignment, dmarcSpfAlignment }) control.TextChanged += (_, _) => RefreshDmarc();
         var checkDmarc = new Button { Text = "Check published DNS and DKIM alignment", AutoSize = true };
-        var saveDmarc = new Button { Text = "Save GUI settings", AutoSize = true };
-        DmarcRow("", checkDmarc, saveDmarc);
+        DmarcRow("", checkDmarc);
         var dmarcResult = new TextBox { Width = 800, Height = 190, ReadOnly = true, Multiline = true, ScrollBars = ScrollBars.Vertical };
         DmarcRow("Check results", dmarcResult);
-        saveDmarc.Click += async (_, _) => { try { if (await SaveGuiSettings(ReadSettings())) dmarcResult.Text = "GUI settings saved. DNS must be published separately."; } catch (Exception ex) { MessageBox.Show(this, ex.Message); } };
         checkDmarc.Click += async (_, _) =>
         {
             checkDmarc.Enabled = false; dmarcResult.Text = "Checking DNS...";
@@ -253,17 +269,17 @@ public sealed class MainForm : Form
             finally { if (!IsDisposed) checkDmarc.Enabled = true; }
         };
         RefreshDmarc();
-        var queueTab = new TabPage("Delivery queue");
+        var queueTab = new Panel();
         var queueLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, Padding = new Padding(8) };
         queueLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize)); queueLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         queueLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 65)); queueLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 35));
         var queueButtons = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
-        var refreshQueue = new Button { Text = "Refresh queue", AutoSize = true };
-        var retryQueue = new Button { Text = "Retry selected recipient", AutoSize = true };
-        var pauseQueue = new Button { Text = "Pause delivery", AutoSize = true };
-        var resumeQueue = new Button { Text = "Resume delivery", AutoSize = true };
-        var inspectQueue = new Button { Text = "Inspect message", AutoSize = true };
-        var exportQueue = new Button { Text = "Export queued .eml", AutoSize = true };
+        var refreshQueue = new Button { Text = "Refresh", AutoSize = true };
+        var retryQueue = new Button { Text = "Retry selected", AutoSize = true };
+        var pauseQueue = new Button { Text = "Pause", AutoSize = true };
+        var resumeQueue = new Button { Text = "Resume", AutoSize = true };
+        var inspectQueue = new Button { Text = "Inspect", AutoSize = true };
+        var exportQueue = new Button { Text = "Export .eml", AutoSize = true };
         queueButtons.Controls.AddRange(new Control[] { refreshQueue, retryQueue, pauseQueue, resumeQueue, inspectQueue, exportQueue });
         queueLayout.Controls.Add(queueButtons, 0, 0); queueLayout.Controls.Add(queueStatus, 0, 1); queueLayout.Controls.Add(queueGrid, 0, 2); queueLayout.Controls.Add(queueDetail, 0, 3); queueTab.Controls.Add(queueLayout);
         async Task QueueAction(string action, bool exportBody = false)
@@ -308,17 +324,46 @@ public sealed class MainForm : Form
         inspectQueue.Click += async (_, _) => await QueueAction("queue-read");
         exportQueue.Click += async (_, _) => await QueueAction("queue-read", true);
         queueStatus.Text = "Relay mail is durably queued before acceptance. Select View service captures to manage the service queue (administrator approval). Failed messages are retained; delivered bodies are released. Showing up to 500 recipients.";
-        queueGrid.SelectionChanged += (_, _) => { if (queueGrid.CurrentRow?.DataBoundItem is QueueRow row) queueDetail.Text = $"Queue ID: {row.MessageId}\r\nRecipient: {row.Recipient}\r\nState: {row.State}\r\nAttempts: {row.Attempts}\r\nLast error: {row.LastError}"; };
-        tabs.TabPages.AddRange(new[] { rawTab, activityTab, settingsTab, queueTab, dmarcTab, accessTab, tlsTab });
-        var split = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Horizontal, SplitterDistance = 300 };
-        split.Panel1.Controls.Add(grid); split.Panel2.Controls.Add(tabs);
-        tabs.SelectedIndexChanged += (_, _) => split.Panel1Collapsed = tabs.SelectedTab == settingsTab || tabs.SelectedTab == accessTab || tabs.SelectedTab == tlsTab || tabs.SelectedTab == dmarcTab || tabs.SelectedTab == queueTab;
-        var note = new Label { Dock = DockStyle.Bottom, Height = 44, Text = "Capture only by default • Optional incoming STARTTLS • Optional upstream or direct delivery and DKIM with relay IP/subnet rules", Padding = new Padding(8) };
-        Controls.Add(split); Controls.Add(toolbar); Controls.Add(note);
-        foreach (var (property, label, weight) in new[] { ("Received", "Received", 18f), ("From", "From (envelope)", 22f), ("To", "To (envelope)", 28f), ("Subject", "Subject", 35f), ("Remote", "Client", 18f), ("Delivery", "Delivery", 16f) })
+        queueGrid.SelectionChanged += (_, _) => { if (queueGrid.CurrentRow?.DataBoundItem is QueueRow row) queueDetail.Text = $"Subject: {row.Subject}\r\nQueue ID: {row.MessageId}\r\nRecipient: {row.Recipient}\r\nState: {row.State}\r\nAttempts: {row.Attempts}\r\nLast error: {row.LastError}"; };
+        var split = new SplitContainer { Dock = DockStyle.Fill, Size = new Size(900, 600), Orientation = Orientation.Horizontal, SplitterDistance = 340, SplitterWidth = 8 };
+        split.Panel1.Controls.Add(grid);
+        split.Panel2.Controls.Add(detail);
+        var trace = new Button { Text = "Find in activity", AutoSize = true, Enabled = false };
+        var inboxTools = Actions(trace, export, emails, clear);
+        inbox.Controls.Add(split);
+        inbox.Controls.Add(inboxTools);
+        var reset = new Button { Text = "Reset filter", AutoSize = true };
+        reset.Click += (_, _) => logFilter.Clear();
+        logFilter.TextChanged += (_, _) => RenderLog();
+        activityPage.Controls.Add(activity);
+        activityPage.Controls.Add(Actions(new Label { Text = "Search", AutoSize = true, Padding = new Padding(0, 5, 4, 0) }, logFilter, reset, folder, new Label { Text = "Recent activity  •  30 days on disk", AutoSize = true, Padding = new Padding(6) }));
+        var navigate = BuildWorkspace(toolbar, help, save, apply,
+            ("Messages", inbox), ("Delivery queue", queueTab), ("Activity log", activityPage),
+            ("Delivery", settingsTab), ("Storage and limits", limits), ("Relay access", accessTab),
+            ("Incoming TLS", tlsTab), ("DKIM signing", signing), ("DMARC setup", dmarcTab), ("Windows service", service));
+        trace.Click += (_, _) =>
+        {
+            if (grid.CurrentRow?.DataBoundItem is not CapturedMail mail) return;
+            logFilter.Text = mail.Delivery.StartsWith("Queued ") ? mail.Delivery[7..] : mail.Subject;
+            navigate(activityPage);
+        };
+        grid.SelectionChanged += (_, _) => trace.Enabled = grid.CurrentRow?.DataBoundItem is CapturedMail;
+        stop.EnabledChanged += (_, _) => limits.Enabled = signing.Enabled = service.Enabled = viewService.Enabled = !stop.Enabled;
+        ResumeLayout(true);
+        foreach (var (property, label, weight) in new[] { ("Received", "Received", 18f), ("From", "From", 22f), ("To", "To", 28f), ("Subject", "Subject", 35f), ("Remote", "Client", 18f), ("Delivery", "Delivery", 16f) })
             grid.Columns.Add(new DataGridViewTextBoxColumn { DataPropertyName = property, HeaderText = label, FillWeight = weight });
         grid.Columns[0].DefaultCellStyle.Format = "yyyy-MM-dd HH:mm:ss";
         grid.DataSource = messages;
+        grid.Paint += (_, e) =>
+        {
+            if (messages.Count != 0) return;
+            var hint = viewService.Checked ? "No service captures to display." : stop.Enabled
+                ? "Waiting for incoming mail..." : "Start listening to capture mail or select View service captures.";
+            TextRenderer.DrawText(e.Graphics, hint, Font, new Rectangle(0, 40, grid.Width, Math.Max(0, grid.Height - 40)),
+                Color.SlateGray, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak);
+        };
+        stop.EnabledChanged += (_, _) => grid.Invalidate();
+        viewService.CheckedChanged += (_, _) => grid.Invalidate();
         grid.SelectionChanged += (_, _) =>
         {
             if (grid.CurrentRow?.DataBoundItem is CapturedMail mail)
@@ -343,6 +388,7 @@ public sealed class MainForm : Form
                 {
                     if (viewService.Checked) return;
                     Log(value);
+                    if (value.StartsWith("LOG ALERT:") || value.StartsWith("Metadata log failed")) status.Text = "Log write failed — see Activity log";
                     if (value.StartsWith("QUEUE ALERT:", StringComparison.Ordinal)) ShowQueueAlert(value);
                 });
                 server.Received += mail => Ui(() =>
@@ -351,7 +397,7 @@ public sealed class MainForm : Form
                     messages.Insert(0, mail);
                     while (messages.Count > 1000 || messages.Sum(m => (long)m.Raw.Length) > 4 * 1024 * 1024)
                         messages.RemoveAt(messages.Count - 1);
-                    status.Text = $"Listening • {messages.Count} in view";
+                    if (!status.Text.StartsWith("Log write failed")) status.Text = $"Listening • {messages.Count} in view";
                 });
                 viewService.Checked = false;
                 server.Start(ip, (int)port.Value); start.Enabled = false; stop.Enabled = true; bind.Enabled = port.Enabled = false; settingsPanel.Enabled = false; allowed.Enabled = false; tlsPanel.Enabled = false; status.Text = settings.RelayEnabled ? "Listening / relay" : "Listening / capture";
@@ -385,7 +431,6 @@ public sealed class MainForm : Form
             }
             catch (Exception ex) { MessageBox.Show(this, ex.Message, "Export failed"); }
         };
-        forwarding.CheckedChanged += (_, _) => forwarding.Text = forwarding.Checked ? "Forwarding enabled" : "Enable forwarding";
         save.Click += async (_, _) => { try { if (await SaveGuiSettings(ReadSettings())) Log("GUI settings saved. Service settings require Apply settings to service."); } catch (Exception ex) { MessageBox.Show(this, ex.Message); } };
         load.Click += async (_, _) => await ServiceAction("load");
         install.Click += async (_, _) => await ServiceAction("install");
@@ -393,11 +438,11 @@ public sealed class MainForm : Form
         startService.Click += async (_, _) => { if (!stop.Enabled && await ServiceAction("start")) viewService.Checked = true; };
         stopService.Click += async (_, _) => await ServiceAction("stop");
         remove.Click += async (_, _) => await ServiceAction("uninstall");
-        viewService.CheckedChanged += (_, _) => { messages.Clear(); activity.Clear(); queueDetail.Clear(); queueResult = null; shownQueueRows = Array.Empty<QueueRow>(); queueGrid.DataSource = null; lastQueueAlert = ""; indexStamp = ""; PollService(); };
+        viewService.CheckedChanged += (_, _) => { messages.Clear(); status.Text = viewService.Checked ? "Service captures" : "Listener stopped"; SetActivity(""); queueDetail.Clear(); queueResult = null; shownQueueRows = Array.Empty<QueueRow>(); queueGrid.DataSource = null; lastQueueAlert = ""; indexStamp = ""; logFilter.Clear(); if (!viewService.Checked) LoadLocalActivity(); PollService(); };
         timer.Tick += (_, _) =>
         {
             PollService();
-            if (tabs.SelectedTab == queueTab && !viewService.Checked && server.Queue is { } store)
+            if (queueTab.Visible && !viewService.Checked && server.Queue is { } store)
             {
                 try { queueResult = new(store.Overview(), store.Paused); ShowQueueResult(); }
                 catch (Exception ex) { queueStatus.Text = "QUEUE ALERT: " + ex.Message; }
@@ -406,6 +451,7 @@ public sealed class MainForm : Form
         try { LoadSettings(AppSettings.LoadGui()); }
         catch (UnauthorizedAccessException) { Shown += async (_, _) => await ServiceAction("load-gui"); }
         catch (Exception ex) { Log($"Settings could not be loaded: {ex.Message}"); }
+        LoadLocalActivity();
         PollService();
         using (var iconStream = typeof(MainForm).Assembly.GetManifestResourceStream("SMTPNG.ico"))
         {
@@ -449,7 +495,7 @@ public sealed class MainForm : Form
         saveEml.Checked = settings.SaveEml;
         dmarcDomain.Text = settings.DmarcDomain; dmarcPolicy.SelectedItem = settings.DmarcPolicy; dmarcReport.Text = settings.DmarcReportAddress;
         dmarcDkimAlignment.SelectedItem = settings.DmarcDkimAlignment; dmarcSpfAlignment.SelectedItem = settings.DmarcSpfAlignment;
-        direct.Checked = settings.DirectDelivery; helo.Text = settings.HeloHostname;
+        direct.Checked = settings.DirectDelivery; capture.Checked = !settings.RelayEnabled; helo.Text = settings.HeloHostname;
         protectedDkimKey = settings.ProtectedDkimKey; dkim.Checked = settings.DkimEnabled;
         dkimDomain.Text = settings.DkimDomain; dkimSelector.Text = settings.DkimSelector;
         dkimDns.Text = protectedDkimKey.Length == 0 ? "Generate a key to see the DNS TXT record." : DkimSigning.DnsRecord(protectedDkimKey, settings.DkimDomain, settings.DkimSelector);
@@ -523,15 +569,15 @@ public sealed class MainForm : Form
         {
             var log = DailyLogs.Files(SelectedStorage, "activity").FirstOrDefault();
             var text = log == null ? "" : DailyLogs.Tail(log);
-            if (activity.Text != text)
+            if (!recentActivity.Equals(text.AsSpan()))
             {
-                activity.Text = text;
+                SetActivity(text);
                 var alert = text.Split('\n').LastOrDefault(line => line.Contains("QUEUE ALERT:", StringComparison.Ordinal));
                 if (alert != null) ShowQueueAlert(alert.Trim());
             }
             var indexes = DailyLogs.Files(SelectedStorage, "messages");
             var stamp = string.Join("|", indexes.Select(p => p + ":" + new FileInfo(p).Length));
-            if (stamp == indexStamp) return;
+            if (stamp == indexStamp && status.Text != "Service logs unavailable") return;
             // Service appends may race with reads; retry incomplete JSON lines on the next tick.
             var rows = new List<CapturedMail>();
             foreach (var index in indexes)
@@ -545,7 +591,9 @@ public sealed class MainForm : Form
                 var dayRows = new List<CapturedMail>();
                 while (reader.ReadLine() is { } line)
                 {
-                    var mail = JsonSerializer.Deserialize<CapturedMail>(line);
+                    CapturedMail? mail;
+                    try { mail = JsonSerializer.Deserialize<CapturedMail>(line); }
+                    catch (JsonException) { continue; }
                     if (mail != null) dayRows.Add(mail);
                     if (dayRows.Count > 1000) dayRows.RemoveAt(0);
                 }
@@ -556,7 +604,11 @@ public sealed class MainForm : Form
             messages.RaiseListChangedEvents = true; messages.ResetBindings(); indexStamp = stamp;
             status.Text = $"Service captures • {messages.Count} in view";
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { /* Retry during next poll. */ }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            status.Text = "Service logs unavailable";
+            SetActivity($"Cannot read service logs: {ex.Message}");
+        }
     }
 
     private void Ui(Action action)
@@ -567,7 +619,9 @@ public sealed class MainForm : Form
     }
     private void Log(string text)
     {
-        if (activity.TextLength > 200000) activity.Clear();
-        activity.AppendText($"[{DateTime.Now:HH:mm:ss}] {text}\r\n");
+        var line = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {text}\r\n";
+        if (recentActivity.Length > 200000) SetActivity(recentActivity.ToString(100000, recentActivity.Length - 100000));
+        recentActivity.Append(line);
+        if (line.Contains(logFilter.Text, StringComparison.OrdinalIgnoreCase)) activity.AppendText(line);
     }
 }

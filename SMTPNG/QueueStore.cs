@@ -9,7 +9,7 @@ internal sealed record QueueRequest(long RecipientId = 0);
 internal sealed record QueueActionResult(QueueOverview Overview, bool Paused, string? Body = null);
 public sealed record QueueRow(long RecipientId, string MessageId, string Sender, string Recipient, string Subject, string State, int Attempts, DateTime CreatedUtc, DateTime NextAttemptUtc, string LastError);
 public sealed record QueueOverview(long Pending, long Sending, long Failed, long Delivered, long BodyBytes, DateTime? OldestPendingUtc, QueueRow[] Rows);
-internal sealed record DeliveryJob(long RecipientId, string MessageId, string Sender, string Recipient, string Raw, AppSettings Settings, int Attempts, DateTime CreatedUtc);
+internal sealed record DeliveryJob(long RecipientId, string MessageId, string Sender, string Recipient, string Raw, AppSettings Settings, int Attempts, DateTime CreatedUtc, string Subject);
 
 // SQLite FULL commits are the SMTP acceptance boundary. No network work occurs inside a transaction.
 internal sealed class QueueStore : IDisposable
@@ -80,30 +80,34 @@ internal sealed class QueueStore : IDisposable
         {
             using var db = Open(); using var tx = db.BeginTransaction();
             if (Scalar(db, "SELECT paused FROM controls WHERE id=1", tx) != 0) return null;
-            using var cmd = Command(db, "SELECT r.id,m.id,m.sender,r.address,m.body,m.settings,r.attempts,m.created FROM recipients r JOIN messages m ON m.id=r.message WHERE r.state IN ('Pending','Retrying') AND r.next <= $0 AND (SELECT count(*) FROM recipients busy WHERE busy.state='Sending' AND busy.target=r.target) < $1 ORDER BY r.next,r.id LIMIT 1", tx, Stamp(now ?? DateTime.UtcNow), perDestination);
+            using var cmd = Command(db, "SELECT r.id,m.id,m.sender,r.address,m.body,m.settings,r.attempts,m.created,m.subject FROM recipients r JOIN messages m ON m.id=r.message WHERE r.state IN ('Pending','Retrying') AND r.next <= $0 AND (SELECT count(*) FROM recipients busy WHERE busy.state='Sending' AND busy.target=r.target) < $1 ORDER BY r.next,r.id LIMIT 1", tx, Stamp(now ?? DateTime.UtcNow), perDestination);
             DeliveryJob job;
             using (var reader = cmd.ExecuteReader())
             {
                 if (!reader.Read()) return null;
-                job = new(reader.GetInt64(0), reader.GetString(1), reader.GetString(2), reader.GetString(3), Encoding.Latin1.GetString((byte[])reader[4]), JsonSerializer.Deserialize<AppSettings>(reader.GetString(5))!, reader.GetInt32(6) + 1, Date(reader.GetInt64(7)));
+                job = new(reader.GetInt64(0), reader.GetString(1), reader.GetString(2), reader.GetString(3), Encoding.Latin1.GetString((byte[])reader[4]), JsonSerializer.Deserialize<AppSettings>(reader.GetString(5))!, reader.GetInt32(6) + 1, Date(reader.GetInt64(7)), reader.GetString(8));
             }
             Execute(db, "UPDATE recipients SET state='Sending',attempts=attempts+1 WHERE id=$0", tx, job.RecipientId);
             tx.Commit(); return job;
         }
     }
     internal static TimeSpan RetryDelay(AppSettings settings, int attempts) => TimeSpan.FromMinutes(Math.Min(1440, settings.RetryMinutes * Math.Pow(2, Math.Min(attempts - 1, 10))));
-    internal void Complete(DeliveryJob job, string? error, bool permanent, DateTime? now = null)
+    internal (string State, DateTime NextUtc) Complete(DeliveryJob job, string? error, bool permanent, DateTime? now = null)
     {
         var time = now ?? DateTime.UtcNow;
-        var state = error == null ? "Delivered" : permanent || time >= job.CreatedUtc.AddDays(job.Settings.RetryDays) ? "Failed" : "Retrying";
+        var expiry = job.CreatedUtc.AddDays(job.Settings.RetryDays);
+        var next = time + RetryDelay(job.Settings, job.Attempts);
+        if (next > expiry) next = expiry;
+        var state = error == null ? "Delivered" : permanent || time >= expiry ? "Failed" : "Retrying";
         lock (gate)
         {
             using var db = Open(); using var tx = db.BeginTransaction();
-            Execute(db, "UPDATE recipients SET state=$0,error=$1,next=$2 WHERE id=$3 AND state='Sending'", tx, state, error ?? "", Stamp(time + RetryDelay(job.Settings, job.Attempts) < job.CreatedUtc.AddDays(job.Settings.RetryDays) ? time + RetryDelay(job.Settings, job.Attempts) : job.CreatedUtc.AddDays(job.Settings.RetryDays)), job.RecipientId);
+            Execute(db, "UPDATE recipients SET state=$0,error=$1,next=$2 WHERE id=$3 AND state='Sending'", tx, state, error ?? "", Stamp(next), job.RecipientId);
             // Failed bodies remain until explicitly handled; delivered bodies are released only after every recipient succeeded.
             if (Scalar(db, "SELECT count(*) FROM recipients WHERE message=$0 AND state!='Delivered'", tx, job.MessageId) == 0)
                 Execute(db, "UPDATE messages SET body=NULL,settings='{}' WHERE id=$0", tx, job.MessageId);
             tx.Commit();
+            return (state, next);
         }
     }
     internal void Retry(long recipientId)

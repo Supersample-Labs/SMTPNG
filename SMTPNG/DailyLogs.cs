@@ -15,7 +15,8 @@ public sealed class DailyLogs
     private static readonly Regex NamePattern = new(@"^(activity|messages|service-error)-(\d{4}-\d{2}-\d{2})(?:\.legacy-[a-f0-9]{32})?\.(log|jsonl)$", RegexOptions.CultureInvariant);
     public DailyLogs(string directory, Func<DateTime>? clock = null) { this.directory = Path.GetFullPath(directory); this.clock = clock ?? (() => DateTime.Now); }
     private string PathFor(string category, DateTime date) => Path.Combine(directory, $"{category}-{date:yyyy-MM-dd}.{(category == "messages" ? "jsonl" : "log")}");
-    public void Activity(string text) { lock (gate) { var now = clock(); Directory.CreateDirectory(directory); File.AppendAllText(PathFor("activity", now), $"[{now:yyyy-MM-dd HH:mm:ss}] {text}{Environment.NewLine}"); } }
+    internal static string SingleLine(string text) => Regex.Replace(text, @"[\p{Cc}\p{Zl}\p{Zp}]+", " ").Trim();
+    public void Activity(string text) { lock (gate) { var now = clock(); Directory.CreateDirectory(directory); File.AppendAllText(PathFor("activity", now), $"[{now:yyyy-MM-dd HH:mm:ss}] {SingleLine(text)}{Environment.NewLine}"); } }
     public void Error(string text) { lock (gate) { var now = clock(); Directory.CreateDirectory(directory); File.AppendAllText(PathFor("service-error", now), $"[{now:O}] {text}{Environment.NewLine}"); } }
     public void Message(CapturedMail mail)
     {
